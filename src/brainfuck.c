@@ -12,7 +12,7 @@
  * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
  * See the License for the specific language governing permissions and
  * limitations under the License.
- */
+*/
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +21,62 @@
 #include <assert.h>
 
 #include <brainfuck.h>
+const char other_char_table[][5] = {
+	{BRAINFUCK_TOKEN_PLUS       , '+', 'o', 'O'},
+	{BRAINFUCK_TOKEN_MINUS      , '-', 'i', 'I'},
+	{BRAINFUCK_TOKEN_PREVIOUS   , '<', 'a', 'A'},
+	{BRAINFUCK_TOKEN_NEXT       , '>', 'e', 'E'},
+	{BRAINFUCK_TOKEN_OUTPUT   	, '.', '.', '.'},
+	{BRAINFUCK_TOKEN_INPUT      , ',', ',', ','},
+	{BRAINFUCK_TOKEN_LOOP_START	, '[', 'u', 'U'},
+	{BRAINFUCK_TOKEN_LOOP_END   , ']', 'y', 'Y'},
+	{BRAINFUCK_TOKEN_BREAK	    , '#', '?', '!'},
+};
+const int other_char_table_size = sizeof(other_char_table) / sizeof(other_char_table[0]); // 计算子数组的数量
+
+char preprocessing_char(char ch, FILE *stream) {
+	while (ch == ' '  || ch == '\n' || ch == '\r' || ch == '\t') {
+		ch = fgetc(stream);
+	}
+
+	// Skip "//.*"
+	if (ch == '/') {
+		char next = fgetc(stream);
+		if (next == '/') {
+			// Skip the entire line
+			while ((ch = fgetc(stream)) != '\n' && ch != EOF) {
+			}
+			return ch;
+		}
+		ungetc(next, stream);
+	}
+
+	// Skip "^#!.*", but fist line of a file
+	static int first_line = 1;
+	if (first_line && ch == '#') {
+		first_line = 0;
+		char next = fgetc(stream);
+		if (next == '!') {
+			// Skip the entire line
+			while ((ch = fgetc(stream)) != '\n' && ch != EOF) {
+			}
+			return ch;
+		}
+		ungetc(next, stream);
+	}
+
+	for (int i = 0; i < other_char_table_size; ++i) {
+		const char *table = other_char_table[i];
+		for (int j = 0; table[j] != '\0'; ++j) {// Iterate until a null character is encountered.
+			if (ch == table[j]) {
+				ch = table[0]; // Replace ch with the first element of the subarray.
+				break; // Exit the inner loop once a match is found.
+			}
+		}
+	}
+
+	return ch;
+}
 
 /**
  * Creates a new state.
@@ -219,48 +275,53 @@ BrainfuckInstruction * brainfuck_parse_stream_until(FILE *stream, const int unti
 	char temp;
 	while ((ch = fgetc(stream)) != until) {
 		if (ch == EOF || feof(stream)) { break; }
+		ch = preprocessing_char(ch, stream);
+		if (ch == EOF || ch == '\n') {
+			continue;
+		}
+
 		instruction->type = ch;
 		instruction->difference = 1;
 		switch(ch) {
-		case BRAINFUCK_TOKEN_PLUS:
-		case BRAINFUCK_TOKEN_MINUS:
-			while ((temp = fgetc(stream)) != until && (temp == BRAINFUCK_TOKEN_PLUS 
-					|| temp == BRAINFUCK_TOKEN_MINUS)) {
-				if (temp == ch) {
-					instruction->difference++;
-				} else {
-					instruction->difference--;
+			case BRAINFUCK_TOKEN_PLUS:
+			case BRAINFUCK_TOKEN_MINUS:
+				while ((temp = fgetc(stream)) != until
+					&& (temp == BRAINFUCK_TOKEN_PLUS || temp == BRAINFUCK_TOKEN_MINUS)) {
+					if (temp == ch) {
+						instruction->difference++;
+					} else {
+						instruction->difference--;
+					}
 				}
-			}
-			ungetc(temp, stream);
-			break;
-		case BRAINFUCK_TOKEN_NEXT:
-		case BRAINFUCK_TOKEN_PREVIOUS:
-			while ((temp = fgetc(stream)) != until && (temp == BRAINFUCK_TOKEN_NEXT 
-					|| temp == BRAINFUCK_TOKEN_PREVIOUS)) {
-				if (temp == ch) {
-					instruction->difference++;
-				} else {
-					instruction->difference--;
+				ungetc(temp, stream);
+				break;
+			case BRAINFUCK_TOKEN_NEXT:
+			case BRAINFUCK_TOKEN_PREVIOUS:
+				while ((temp = fgetc(stream)) != until
+					&& (temp == BRAINFUCK_TOKEN_NEXT || temp == BRAINFUCK_TOKEN_PREVIOUS)) {
+					if (temp == ch) {
+						instruction->difference++;
+					} else {
+						instruction->difference--;
+					}
 				}
-			}
-			ungetc(temp, stream);
-			break;
-		case BRAINFUCK_TOKEN_OUTPUT:
-		case BRAINFUCK_TOKEN_INPUT:
-			while ((temp = fgetc(stream)) != until && temp == ch)
-				instruction->difference++;
-			ungetc(temp, stream);
-			break;
-		case BRAINFUCK_TOKEN_LOOP_START:
-			instruction->loop = brainfuck_parse_stream_until(stream, until);
-			break;
-		case BRAINFUCK_TOKEN_LOOP_END:
-			return root;
-		case BRAINFUCK_TOKEN_BREAK:
-			break;
-		default:
-			continue;
+				ungetc(temp, stream);
+				break;
+			case BRAINFUCK_TOKEN_OUTPUT:
+			case BRAINFUCK_TOKEN_INPUT:
+				while ((temp = fgetc(stream)) != until && temp == ch)
+					instruction->difference++;
+				ungetc(temp, stream);
+				break;
+			case BRAINFUCK_TOKEN_LOOP_START:
+				instruction->loop = brainfuck_parse_stream_until(stream, until);
+				break;
+			case BRAINFUCK_TOKEN_LOOP_END:
+				return root;
+			case BRAINFUCK_TOKEN_BREAK:
+				break;
+			default:
+				continue;
 		}
 		instruction->next = (BrainfuckInstruction *) malloc(sizeof(BrainfuckInstruction));
 		instruction->next->next = 0;

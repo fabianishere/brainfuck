@@ -26,8 +26,14 @@
 #define BRAINFUCK_TOKEN_NEXT '>'
 #define BRAINFUCK_TOKEN_OUTPUT '.'
 #define BRAINFUCK_TOKEN_INPUT ','
+
 #define BRAINFUCK_TOKEN_LOOP_START '['
 #define BRAINFUCK_TOKEN_LOOP_END ']'
+
+// extern const char char_table[][3];
+// extern const int char_table_size;
+
+#define BRAINFUCK_EXTENSION_DEBUG
 #ifdef BRAINFUCK_EXTENSION_DEBUG
 #	define BRAINFUCK_TOKEN_BREAK '#'
 #else
