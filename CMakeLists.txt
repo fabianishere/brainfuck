@@ -11,6 +11,8 @@ set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake" ${CMAKE_MODULE_PATH})
 option(ENABLE_CLI "Enable the command line interface" ON)
 option(ENABLE_EDITLINE "Enable GNU readline functionality provided by the editline library" ON)
 option(ENABLE_EXTENSION_DEBUG "Enable the debug extension for brainfuck")
+option(ENABLE_EXTENSION_FFI "Enable Foreign Function Interface extension" ON)
+option(ENABLE_PREPROCESSOR "Enable include system and preprocessor" ON)
 option(INSTALL_EXAMPLES "Install the examples")
 
 ## Target ##
@@ -22,6 +24,10 @@ set(BRAINFUCK_C_FLAGS
 
 
 add_library(brainfuck ${BRAINFUCK_H} src/brainfuck.c)
+# Add FFI extension if enabled
+if(ENABLE_EXTENSION_FFI)
+    target_sources(brainfuck PRIVATE src/extensions/ffi.c)
+endif()
 target_include_directories(brainfuck PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/>
     $<INSTALL_INTERFACE:include/>
@@ -39,6 +45,16 @@ if(ENABLE_EXTENSION_DEBUG)
     target_compile_definitions(brainfuck PRIVATE "-DBRAINFUCK_EXTENSION_DEBUG")
 endif()
 
+if(ENABLE_EXTENSION_FFI)
+    target_compile_definitions(brainfuck PRIVATE "-DBRAINFUCK_EXTENSION_FFI")
+    # Link against dl for dynamic library loading
+    target_link_libraries(brainfuck ${CMAKE_DL_LIBS})
+endif()
+
+if(ENABLE_PREPROCESSOR)
+    target_compile_definitions(brainfuck PRIVATE "-DBRAINFUCK_PREPROCESSOR")
+endif()
+
 if(ENABLE_CLI)
     find_package(getopt REQUIRED)
     add_executable(brainfuck-cli src/main.c)
@@ -47,6 +63,19 @@ if(ENABLE_CLI)
     )
     target_link_libraries(brainfuck-cli PRIVATE brainfuck getopt)
     target_compile_options(brainfuck-cli PRIVATE "${BRAINFUCK_C_FLAGS}")
+
+    # Copy the same compile definitions from the library to the CLI
+    if(ENABLE_EXTENSION_DEBUG)
+        target_compile_definitions(brainfuck-cli PRIVATE "-DBRAINFUCK_EXTENSION_DEBUG")
+    endif()
+    
+    if(ENABLE_EXTENSION_FFI)
+        target_compile_definitions(brainfuck-cli PRIVATE "-DBRAINFUCK_EXTENSION_FFI")
+    endif()
+    
+    if(ENABLE_PREPROCESSOR)
+        target_compile_definitions(brainfuck-cli PRIVATE "-DBRAINFUCK_PREPROCESSOR")
+    endif()
 
     if(ENABLE_EDITLINE)
         find_package(editline REQUIRED)

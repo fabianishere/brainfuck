@@ -33,6 +33,17 @@
 #else
 #	define BRAINFUCK_TOKEN_BREAK -10
 #endif
+#ifdef BRAINFUCK_EXTENSION_FFI
+#   define BRAINFUCK_TOKEN_EXTERN_CALL '&'      // Push parameter
+#   define BRAINFUCK_TOKEN_INCLUDE_START '{'    // Start function call by ID
+#   define BRAINFUCK_TOKEN_INCLUDE_END '}'      // Call function by name from tape
+#   define BRAINFUCK_TOKEN_CALL_ID '@'          // Call function by ID in current cell
+#else
+#   define BRAINFUCK_TOKEN_EXTERN_CALL -15
+#   define BRAINFUCK_TOKEN_INCLUDE_START -16
+#   define BRAINFUCK_TOKEN_INCLUDE_END -17
+#   define BRAINFUCK_TOKEN_CALL_ID -18
+#endif
 
 #define READLINE_HIST_SIZE 20
 
@@ -93,6 +104,28 @@ typedef int (*BrainfuckOutputHandler) (int chr);
  */
 typedef char (*BrainfuckInputHandler) (void);
 
+#ifdef BRAINFUCK_EXTENSION_FFI
+/**
+ * Represents an external function that can be called from Brainfuck.
+ */
+typedef struct BrainfuckExternFunction {
+	char *name;
+	void *function_ptr;
+	int param_count;
+	int return_type; /* 0=void, 1=int, 2=char*, 3=double */
+	struct BrainfuckExternFunction *next;
+} BrainfuckExternFunction;
+
+/**
+ * Represents a loaded external library.
+ */
+typedef struct BrainfuckLibrary {
+	char *name;
+	void *handle; /* dlopen handle */
+	struct BrainfuckLibrary *next;
+} BrainfuckLibrary;
+#endif
+
 /**
  * This structure is used as a layer between a brainfuck program and
  * 	the outside. It allows control over input, output and memory.
@@ -122,6 +155,28 @@ typedef struct BrainfuckExecutionContext {
 	 * A flag that, if set to true, indicates that execution should stop.
 	 */
 	int shouldStop;
+#ifdef BRAINFUCK_EXTENSION_FFI
+	/**
+	 * Registry of external functions that can be called.
+	 */
+	BrainfuckExternFunction *extern_functions;
+	/**
+	 * List of loaded libraries.
+	 */
+	BrainfuckLibrary *libraries;
+	/**
+	 * Dynamic parameter stack for function calls (unlimited parameters).
+	 */
+	long *param_stack;
+	/**
+	 * Current capacity of parameter stack.
+	 */
+	int stack_capacity;
+	/**
+	 * Current position in parameter stack.
+	 */
+	int stack_pointer;
+#endif
 } BrainfuckExecutionContext;
 
 /**
@@ -299,5 +354,64 @@ void brainfuck_execution_stop(BrainfuckExecutionContext *);
  * @return The character read from stdin. 
  */
 char brainfuck_getchar(void);
+
+#ifdef BRAINFUCK_EXTENSION_FFI
+/**
+ * Loads an external library.
+ *
+ * @param context The execution context.
+ * @param library_name The name of the library (e.g., "SDL2").
+ * @return 0 on success, -1 on failure.
+ */
+int brainfuck_load_library(BrainfuckExecutionContext *context, const char *library_name);
+
+/**
+ * Registers an external function.
+ *
+ * @param context The execution context.
+ * @param name The function name.
+ * @param function_ptr Pointer to the function.
+ * @param param_count Number of parameters the function takes.
+ * @param return_type Return type (0=void, 1=int, 2=char*, 3=double).
+ * @return 0 on success, -1 on failure.
+ */
+int brainfuck_register_function(BrainfuckExecutionContext *context, 
+                               const char *name, void *function_ptr, 
+                               int param_count, int return_type);
+
+/**
+ * Calls an external function by name.
+ *
+ * @param context The execution context.
+ * @param function_name The name of the function to call.
+ * @return The return value from the function call.
+ */
+long brainfuck_call_function(BrainfuckExecutionContext *context, const char *function_name);
+
+/**
+ * Finds a function by name in loaded libraries.
+ *
+ * @param context The execution context.
+ * @param function_name The name of the function to find.
+ * @return Pointer to the function, or NULL if not found.
+ */
+void* brainfuck_find_function(BrainfuckExecutionContext *context, const char *function_name);
+
+/**
+ * Pushes a parameter onto the parameter stack.
+ *
+ * @param context The execution context.
+ * @param value The parameter value.
+ */
+void brainfuck_push_param(BrainfuckExecutionContext *context, long value);
+
+/**
+ * Pops a parameter from the parameter stack.
+ *
+ * @param context The execution context.
+ * @return The parameter value.
+ */
+long brainfuck_pop_param(BrainfuckExecutionContext *context);
+#endif
 
 #endif /* BRAINFUCK_H */

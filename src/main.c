@@ -33,6 +33,32 @@
 
 #include <brainfuck.h>
 
+#ifdef BRAINFUCK_EXTENSION_FFI
+// Dynamic arrays for unlimited libraries and functions
+static char **libraries_to_load = NULL;
+static int library_capacity = 0;
+static int library_count = 0;
+
+static char **functions_to_register = NULL;
+static int function_capacity = 0;
+static int function_count = 0;
+
+// Helper functions for dynamic arrays
+void ensure_library_capacity() {
+	if (library_count >= library_capacity) {
+		library_capacity = library_capacity == 0 ? 10 : library_capacity * 2;
+		libraries_to_load = realloc(libraries_to_load, library_capacity * sizeof(char*));
+	}
+}
+
+void ensure_function_capacity() {
+	if (function_count >= function_capacity) {
+		function_capacity = function_capacity == 0 ? 10 : function_capacity * 2;
+		functions_to_register = realloc(functions_to_register, function_capacity * sizeof(char*));
+	}
+}
+#endif
+
 /**
  * Print the usage message of this program.
  *
@@ -43,6 +69,10 @@ void print_usage(char *name) {
 	fprintf(stderr, "\t-e --eval\t\trun code directly\n");
 	fprintf(stderr, "\t-v --version\t\tshow version information\n");
 	fprintf(stderr, "\t-h --help\t\tshow a help message\n");
+#ifdef BRAINFUCK_EXTENSION_FFI
+	fprintf(stderr, "\t-l --library\t\tload external library (.so file)\n");
+	fprintf(stderr, "\t-f --function\t\tregister external function (name:params:return_type)\n");
+#endif
 }
 
 /**
@@ -66,6 +96,50 @@ void initialize_readline() {
 }
 #endif
 
+#ifdef BRAINFUCK_EXTENSION_FFI
+/**
+ * Sets up FFI context with libraries and functions from command line.
+ */
+void setup_ffi_context(BrainfuckExecutionContext *context) {
+	// Load libraries
+	for (int i = 0; i < library_count; i++) {
+		if (brainfuck_load_library(context, libraries_to_load[i]) != 0) {
+			fprintf(stderr, "warning: failed to load library %s\n", libraries_to_load[i]);
+		}
+	}
+	
+	// Register functions (format: name:params:return_type)
+	for (int i = 0; i < function_count; i++) {
+		char *func_spec = strdup(functions_to_register[i]);
+		if (!func_spec) {
+			fprintf(stderr, "error: memory allocation failed for function spec\n");
+			continue;
+		}
+		
+		char *name = strtok(func_spec, ":");
+		char *params_str = strtok(NULL, ":");
+		char *return_str = strtok(NULL, ":");
+		
+		if (name && params_str && return_str) {
+			int params = atoi(params_str);
+			int return_type = atoi(return_str);
+			
+			// Try to find function in loaded libraries
+			void *func_ptr = brainfuck_find_function(context, name);
+			if (func_ptr) {
+				brainfuck_register_function(context, name, func_ptr, params, return_type);
+			} else {
+				fprintf(stderr, "warning: function %s not found in loaded libraries\n", name);
+			}
+		} else {
+			fprintf(stderr, "warning: invalid function specification: %s\n", functions_to_register[i]);
+		}
+		
+		free(func_spec);
+	}
+}
+#endif
+
 /**
  * Run the given brainfuck file.
  *
@@ -80,6 +154,9 @@ int run_file(FILE *file) {
 		brainfuck_destroy_state(state);
 		return EXIT_FAILURE;
 	}
+#ifdef BRAINFUCK_EXTENSION_FFI
+	setup_ffi_context(context);
+#endif
 	brainfuck_add(state, brainfuck_parse_stream(file));
 	brainfuck_execute(state->root, context);
 	brainfuck_destroy_context(context);
@@ -97,6 +174,9 @@ int run_file(FILE *file) {
 int run_string(char *code) {
 	BrainfuckState *state = brainfuck_state();
 	BrainfuckExecutionContext *context = brainfuck_context(BRAINFUCK_TAPE_SIZE);
+#ifdef BRAINFUCK_EXTENSION_FFI
+	setup_ffi_context(context);
+#endif
 	BrainfuckInstruction *instruction = brainfuck_parse_string(code);
 	brainfuck_add(state, instruction);
 	brainfuck_execute(state->root, context);
@@ -164,6 +244,10 @@ static struct option long_options[] = {
 	{"help", no_argument, 0, 'h'},
 	{"eval", required_argument, 0, 'e'},
 	{"version", no_argument, 0, 'v'},
+#ifdef BRAINFUCK_EXTENSION_FFI
+	{"library", required_argument, 0, 'l'},
+	{"function", required_argument, 0, 'f'},
+#endif
 	{0, 0, 0, 0}
 };
 
@@ -175,12 +259,11 @@ static struct option long_options[] = {
  */
 int main(int argc, char *argv[]) {
 	int c;
-	int i = 1;
 	int option_index = 0;
 
 	while (1) {
 		option_index = 0;
-		c = getopt_long (argc, argv, "vhe:",
+		c = getopt_long (argc, argv, "vhe:l:f:",
 			long_options, &option_index);
 		if (c == -1)
 			break;
@@ -198,6 +281,16 @@ int main(int argc, char *argv[]) {
 			return EXIT_SUCCESS;
 		case 'e':
 			return run_string((char *) optarg);
+#ifdef BRAINFUCK_EXTENSION_FFI
+		case 'l':
+			ensure_library_capacity();
+			libraries_to_load[library_count++] = optarg;
+			break;
+		case 'f':
+			ensure_function_capacity();
+			functions_to_register[function_count++] = optarg;
+			break;
+#endif
 		case '?':
 			print_usage(argv[0]);
 			return EXIT_FAILURE;
@@ -205,10 +298,14 @@ int main(int argc, char *argv[]) {
 			abort();
 		}
 	}
-	if (argc > 1) {
-		while (i < argc)
-			if (run_file(fopen(argv[i++], "r")) == EXIT_FAILURE)
-				fprintf(stderr, "error: failed to read file %s\n", argv[i - 1]);
+	
+	if (optind < argc) {
+		// Process remaining arguments as files
+		while (optind < argc) {
+			if (run_file(fopen(argv[optind], "r")) == EXIT_FAILURE)
+				fprintf(stderr, "error: failed to read file %s\n", argv[optind]);
+			optind++;
+		}
 	} else {
 		/* Check if someone is piping code or just calling it the normal way */
 		if (isatty(STDIN_FILENO)) {
@@ -218,5 +315,16 @@ int main(int argc, char *argv[]) {
 				fprintf(stderr, "error: failed to read from stdin\n");
 		}
 	}
+
+#ifdef BRAINFUCK_EXTENSION_FFI
+	// Cleanup dynamic arrays
+	if (libraries_to_load) {
+		free(libraries_to_load);
+	}
+	if (functions_to_register) {
+		free(functions_to_register);
+	}
+#endif
+
 	return EXIT_SUCCESS;
 }

@@ -19,6 +19,9 @@
 #include <string.h>
 #include <limits.h>
 #include <assert.h>
+#ifdef BRAINFUCK_EXTENSION_FFI
+#include <dlfcn.h>
+#endif
 
 #include <brainfuck.h>
 
@@ -52,6 +55,13 @@ BrainfuckExecutionContext * brainfuck_context(int size) {
 	context->tape_index = 0;
 	context->tape_size = size;
 	context->shouldStop = 0;
+#ifdef BRAINFUCK_EXTENSION_FFI
+	context->extern_functions = NULL;
+	context->libraries = NULL;
+	context->param_stack = NULL;
+	context->stack_capacity = 0;
+	context->stack_pointer = 0;
+#endif
 	return context;
 }
 
@@ -259,6 +269,13 @@ BrainfuckInstruction * brainfuck_parse_stream_until(FILE *stream, const int unti
 			return root;
 		case BRAINFUCK_TOKEN_BREAK:
 			break;
+#ifdef BRAINFUCK_EXTENSION_FFI
+		case BRAINFUCK_TOKEN_EXTERN_CALL:
+		case BRAINFUCK_TOKEN_INCLUDE_START:
+		case BRAINFUCK_TOKEN_INCLUDE_END:
+		case BRAINFUCK_TOKEN_CALL_ID:
+			break;
+#endif
 		default:
 			continue;
 		}
@@ -455,6 +472,33 @@ void brainfuck_destroy_state(BrainfuckState *state) {
  * @param context The context to destroy
  */
 void brainfuck_destroy_context(BrainfuckExecutionContext *context) {
+#ifdef BRAINFUCK_EXTENSION_FFI
+	// Clean up extern functions
+	BrainfuckExternFunction *func = context->extern_functions;
+	while (func) {
+		BrainfuckExternFunction *next = func->next;
+		free(func->name);
+		free(func);
+		func = next;
+	}
+	
+	// Clean up libraries
+	BrainfuckLibrary *lib = context->libraries;
+	while (lib) {
+		BrainfuckLibrary *next = lib->next;
+		if (lib->handle) {
+			dlclose(lib->handle);
+		}
+		free(lib->name);
+		free(lib);
+		lib = next;
+	}
+	
+	// Clean up parameter stack
+	if (context->param_stack) {
+		free(context->param_stack);
+	}
+#endif
 	free(context->tape);
 	free(context);
 	context = 0;
@@ -536,6 +580,117 @@ void brainfuck_execute(BrainfuckInstruction *root, BrainfuckExecutionContext *co
 			printf("\n");
 			break;
 		}
+#ifdef BRAINFUCK_EXTENSION_FFI
+		case BRAINFUCK_TOKEN_EXTERN_CALL: {
+			// & token - push current cell value as parameter
+			printf("Pushing parameter: %d\n", context->tape[context->tape_index]);
+			brainfuck_push_param(context, (long)context->tape[context->tape_index]);
+			break;
+		}
+		case BRAINFUCK_TOKEN_INCLUDE_START: {
+			// { token - start collecting function name
+			// For now, we'll implement a simple protocol:
+			// { followed by function name in tape memory, terminated by }
+			break;
+		}
+		case BRAINFUCK_TOKEN_INCLUDE_END: {
+			// } token - call the function
+			// Read function name from tape starting at current position
+			char func_name[64] = {0};
+			int name_len = 0;
+			int start_pos = context->tape_index;
+			
+			// Collect function name from tape until we hit a null terminator
+			while (context->tape[start_pos + name_len] != 0 && name_len < 63) {
+				func_name[name_len] = context->tape[start_pos + name_len];
+				name_len++;
+			}
+			
+			if (name_len > 0) {
+				long result = brainfuck_call_function(context, func_name);
+				// Store result in current cell
+				context->tape[context->tape_index] = (unsigned char)(result & 0xFF);
+			}
+			break;
+		}
+		case BRAINFUCK_TOKEN_CALL_ID: {
+			// @ token - call function by ID stored in current cell
+			int func_id = context->tape[context->tape_index];
+			printf("Attempting to call function ID: %d\n", func_id);
+			if (func_id > 0) {
+				// Find function by ID (functions are numbered starting from 1)
+				BrainfuckExternFunction *func = context->extern_functions;
+				for (int i = 1; i < func_id && func; i++) {
+					func = func->next;
+				}
+				if (func) {
+					printf("Found function: %s with %d params\n", func->name, func->param_count);
+					long result = 0;
+					// Call the function using the same logic as brainfuck_call_function
+					long params[10];
+					int param_count = func->param_count;
+					if (param_count > 10) param_count = 10;
+					
+					for (int i = param_count - 1; i >= 0; i--) {
+						params[i] = brainfuck_pop_param(context);
+						printf("Parameter %d: %ld\n", i, params[i]);
+					}
+					
+					printf("Calling %s...\n", func->name);
+					void *fptr = func->function_ptr;
+					switch (param_count) {
+						case 0: {
+							if (func->return_type == 0) { // void
+								((void(*)())fptr)();
+							} else { // assume int
+								result = ((long(*)())fptr)();
+							}
+							break;
+						}
+						case 1: {
+							if (func->return_type == 0) { // void
+								((void(*)(long))fptr)(params[0]);
+							} else { // assume int
+								result = ((long(*)(long))fptr)(params[0]);
+							}
+							break;
+						}
+						case 2: {
+							result = ((long(*)(long, long))fptr)(params[0], params[1]);
+							break;
+						}
+						case 3: {
+							result = ((long(*)(long, long, long))fptr)(params[0], params[1], params[2]);
+							break;
+						}
+						case 4: {
+							result = ((long(*)(long, long, long, long))fptr)(params[0], params[1], params[2], params[3]);
+							break;
+						}
+						case 5: {
+							result = ((long(*)(long, long, long, long, long))fptr)(params[0], params[1], params[2], params[3], params[4]);
+							break;
+						}
+						case 6: {
+							result = ((long(*)(long, long, long, long, long, long))fptr)(params[0], params[1], params[2], params[3], params[4], params[5]);
+							break;
+						}
+						// Add other cases as needed
+						default:
+							printf("Unsupported parameter count: %d\n", param_count);
+							break;
+					}
+					
+					// Store result in current cell
+					context->tape[context->tape_index] = (unsigned char)(result & 0xFF);
+					printf("Called function %s, result: %ld\n", func->name, result);
+				} else {
+					printf("Function ID %d not found\n", func_id);
+				}
+			}
+			break;
+		}
+#endif
 		default:
 			return;
 		}
