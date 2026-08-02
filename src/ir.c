@@ -79,9 +79,18 @@ static int brainfuck_ir_profile_row_cmp(const void *a, const void *b) {
 }
 
 /**
+ * Maximum number of per-instruction rows printed by brainfuck_ir_dump_profile.
+ * 	Keeps the trace output readable for programs whose IR has thousands of
+ * 	distinct instructions; the omitted tail is summarized as a count
+ * 	instead of being printed row by row.
+ */
+#define BRAINFUCK_IR_PROFILE_MAX_ROWS 20
+
+/**
  * Prints a profile of where execution time was spent, broken down both
  * 	per-instruction (sorted by descending total time, so the hottest
- * 	loops surface first) and aggregated per-opcode.
+ * 	loops surface first, capped at BRAINFUCK_IR_PROFILE_MAX_ROWS) and
+ * 	aggregated per-opcode.
  *
  * @param ir The intermediate representation that was executed.
  * @param profile The per-instruction timing data, indexed by ip.
@@ -90,25 +99,32 @@ static int brainfuck_ir_profile_row_cmp(const void *a, const void *b) {
 static void brainfuck_ir_dump_profile(BrainfuckIR *ir, BrainfuckIRProfileEntry *profile, double total_time) {
 	BrainfuckIRProfileRow *rows = (BrainfuckIRProfileRow *) malloc(ir->size * sizeof(BrainfuckIRProfileRow));
 	BrainfuckIRProfileEntry opcode_totals[BRAINFUCK_IR_NOP + 1];
-	size_t i;
+	size_t i, executed = 0, printed = 0;
 
 	for (i = 0; i < ir->size; i++) {
 		rows[i].ip = i;
 		rows[i].entry = profile[i];
+		if (rows[i].entry.hits > 0)
+			executed++;
 	}
 	qsort(rows, ir->size, sizeof(BrainfuckIRProfileRow), brainfuck_ir_profile_row_cmp);
 
-	fprintf(stderr, "[trace:profile] total execution time: %.6fs\n", total_time);
+	fprintf(stderr, "[trace:profile] total execution time: %.6fs, %zu/%zu instructions executed\n",
+		total_time, executed, ir->size);
+	fprintf(stderr, "[trace:profile] top %d hottest instructions:\n", BRAINFUCK_IR_PROFILE_MAX_ROWS);
 	fprintf(stderr, "[trace:profile] %8s %-5s %10s %10s %8s %8s\n",
 		"ip", "op", "operand", "hits", "time(s)", "% total");
-	for (i = 0; i < ir->size; i++) {
+	for (i = 0; i < ir->size && printed < BRAINFUCK_IR_PROFILE_MAX_ROWS; i++) {
 		if (rows[i].entry.hits == 0)
-			continue;
+			break;
 		fprintf(stderr, "[trace:profile] %8zu %-5s %10ld %10lu %8.6f %7.2f%%\n",
 			rows[i].ip, brainfuck_ir_opcode_name(ir->instructions[rows[i].ip].opcode),
 			ir->instructions[rows[i].ip].operand, rows[i].entry.hits, rows[i].entry.time,
 			total_time > 0 ? 100.0 * rows[i].entry.time / total_time : 0.0);
+		printed++;
 	}
+	if (executed > printed)
+		fprintf(stderr, "[trace:profile] ... %zu more executed instructions omitted\n", executed - printed);
 	free(rows);
 
 	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
@@ -260,13 +276,19 @@ static const char * brainfuck_ir_opcode_name(BrainfuckIROpcode opcode) {
  * @param ir The intermediate representation to dump.
  */
 static void brainfuck_ir_dump(BrainfuckIR *ir) {
+	unsigned long counts[BRAINFUCK_IR_NOP + 1] = {0};
 	size_t i;
-	fprintf(stderr, "[trace:ir-dump] %zu instructions\n", ir->size);
-	for (i = 0; i < ir->size; i++) {
-		fprintf(stderr, "[trace:ir-dump] %5zu: %-5s %ld\n", i,
-			brainfuck_ir_opcode_name(ir->instructions[i].opcode),
-			ir->instructions[i].operand);
+
+	for (i = 0; i < ir->size; i++)
+		counts[ir->instructions[i].opcode]++;
+
+	fprintf(stderr, "[trace:ir-dump] %zu instructions:", ir->size);
+	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
+		if (counts[i] == 0)
+			continue;
+		fprintf(stderr, " %s=%lu", brainfuck_ir_opcode_name((BrainfuckIROpcode) i), counts[i]);
 	}
+	fprintf(stderr, "\n");
 }
 #endif
 
@@ -414,9 +436,6 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 		instruction = &ir->instructions[ip];
 #ifdef BRAINFUCK_EXTENSION_TRACE
 		trace_instr_start = brainfuck_ir_trace_now();
-		fprintf(stderr, "[trace:ir-exec] ip=%zu opcode=%d operand=%ld idx=%d cell=%d\n",
-			ip, instruction->opcode, instruction->operand, context->tape_index,
-			context->tape[context->tape_index]);
 #endif
 		switch (instruction->opcode) {
 		case BRAINFUCK_IR_ADD:
