@@ -1,0 +1,100 @@
+/*
+ * Copyright 2016 Fabian Mastenbroek
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+#ifndef BRAINFUCK_IR_H
+#define BRAINFUCK_IR_H
+
+#include <stddef.h>
+
+#include <brainfuck.h>
+
+/**
+ * The opcodes of the brainfuck intermediate representation.
+ */
+typedef enum BrainfuckIROpcode {
+	BRAINFUCK_IR_ADD,
+	BRAINFUCK_IR_MOVE,
+	BRAINFUCK_IR_OUT,
+	BRAINFUCK_IR_IN,
+	BRAINFUCK_IR_JZ,
+	BRAINFUCK_IR_JNZ,
+	BRAINFUCK_IR_BREAK,
+	BRAINFUCK_IR_HALT
+} BrainfuckIROpcode;
+
+/**
+ * A single instruction of the intermediate representation.
+ */
+typedef struct BrainfuckIRInstruction {
+	/**
+	 * The opcode of this instruction.
+	 */
+	BrainfuckIROpcode opcode;
+	/**
+	 * The operand of this instruction. For BRAINFUCK_IR_ADD and
+	 * 	BRAINFUCK_IR_MOVE, the signed delta to apply. For
+	 * 	BRAINFUCK_IR_OUT and BRAINFUCK_IR_IN, the repeat count.
+	 * 	For BRAINFUCK_IR_JZ and BRAINFUCK_IR_JNZ, the index of the
+	 * 	instruction to jump to.
+	 */
+	long operand;
+} BrainfuckIRInstruction;
+
+/**
+ * A flat, linear intermediate representation of a brainfuck program with
+ * 	resolved loop jump targets.
+ */
+typedef struct BrainfuckIR {
+	/**
+	 * The array of instructions.
+	 */
+	BrainfuckIRInstruction *instructions;
+	/**
+	 * The amount of instructions in the array.
+	 */
+	size_t size;
+	/**
+	 * The capacity of the instructions array.
+	 */
+	size_t capacity;
+} BrainfuckIR;
+
+/**
+ * Compiles the given linked list of parsed instructions into a flat
+ * 	intermediate representation.
+ *
+ * @param root The start of the linked list of instructions you want
+ * 	to compile.
+ * @return The compiled intermediate representation.
+ */
+BrainfuckIR * brainfuck_ir_compile(struct BrainfuckInstruction *root);
+
+/**
+ * Executes the given intermediate representation.
+ *
+ * @param ir The intermediate representation you want to execute.
+ * @param context The context of this execution that contains the tape and
+ *	other execution related variables.
+ */
+void brainfuck_ir_execute(BrainfuckIR *ir, struct BrainfuckExecutionContext *context);
+
+/**
+ * Destroys the given intermediate representation.
+ *
+ * @param ir The intermediate representation to destroy.
+ */
+void brainfuck_ir_destroy(BrainfuckIR *ir);
+
+#endif /* BRAINFUCK_IR_H */
