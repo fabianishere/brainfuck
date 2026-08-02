@@ -1,0 +1,1 @@
+int main(){char*a="",*b="?\n /_\\|";while(*a){putchar(b[(*a-'#')%7]);putchar(b[(*(a++)-35)/7]);}return 0;}
