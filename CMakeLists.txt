@@ -11,6 +11,7 @@ set(CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake" ${CMAKE_MODULE_PATH})
 option(ENABLE_CLI "Enable the command line interface" ON)
 option(ENABLE_EDITLINE "Enable GNU readline functionality provided by the editline library" ON)
 option(ENABLE_EXTENSION_DEBUG "Enable the debug extension for brainfuck")
+option(ENABLE_EXTENSION_TRACE "Enable execution tracing for brainfuck")
 option(INSTALL_EXAMPLES "Install the examples")
 
 ## Target ##
@@ -37,6 +38,10 @@ target_compile_options(brainfuck PRIVATE ${BRAINFUCK_C_FLAGS})
 ## Compile-time features ##
 if(ENABLE_EXTENSION_DEBUG)
     target_compile_definitions(brainfuck PRIVATE "-DBRAINFUCK_EXTENSION_DEBUG")
+endif()
+
+if(ENABLE_EXTENSION_TRACE)
+    target_compile_definitions(brainfuck PRIVATE "-DBRAINFUCK_EXTENSION_TRACE")
 endif()
 
 if(ENABLE_CLI)

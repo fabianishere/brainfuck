@@ -22,6 +22,13 @@
 
 #include <brainfuck.h>
 
+#ifdef BRAINFUCK_EXTENSION_TRACE
+/**
+ * Current loop nesting depth, used to indent parse trace output.
+ */
+static int brainfuck_trace_parse_depth = 0;
+#endif
+
 /**
  * Creates a new state.
  */
@@ -253,7 +260,15 @@ BrainfuckInstruction * brainfuck_parse_stream_until(FILE *stream, const int unti
 			ungetc(temp, stream);
 			break;
 		case BRAINFUCK_TOKEN_LOOP_START:
+#ifdef BRAINFUCK_EXTENSION_TRACE
+			fprintf(stderr, "[trace:parse] %*s'[' (loop start)\n", brainfuck_trace_parse_depth * 2, "");
+			brainfuck_trace_parse_depth++;
+#endif
 			instruction->loop = brainfuck_parse_stream_until(stream, until);
+#ifdef BRAINFUCK_EXTENSION_TRACE
+			brainfuck_trace_parse_depth--;
+			fprintf(stderr, "[trace:parse] %*s']' (loop end)\n", brainfuck_trace_parse_depth * 2, "");
+#endif
 			break;
 		case BRAINFUCK_TOKEN_LOOP_END:
 			return root;
@@ -262,6 +277,11 @@ BrainfuckInstruction * brainfuck_parse_stream_until(FILE *stream, const int unti
 		default:
 			continue;
 		}
+#ifdef BRAINFUCK_EXTENSION_TRACE
+		if (instruction->type != BRAINFUCK_TOKEN_LOOP_START)
+			fprintf(stderr, "[trace:parse] %*stype='%c' diff=%d\n", brainfuck_trace_parse_depth * 2, "",
+				instruction->type, instruction->difference);
+#endif
 		instruction->next = (BrainfuckInstruction *) malloc(sizeof(BrainfuckInstruction));
 		instruction->next->next = 0;
 		instruction->next->loop = 0;
@@ -359,7 +379,15 @@ BrainfuckInstruction * brainfuck_parse_substring_incremental(char *str, int *ptr
 				break;
 			case BRAINFUCK_TOKEN_LOOP_START:
 				(*ptr)++;
+#ifdef BRAINFUCK_EXTENSION_TRACE
+				fprintf(stderr, "[trace:parse] %*s'[' (loop start)\n", brainfuck_trace_parse_depth * 2, "");
+				brainfuck_trace_parse_depth++;
+#endif
 				instruction->loop = brainfuck_parse_substring_incremental(str, ptr, end);
+#ifdef BRAINFUCK_EXTENSION_TRACE
+				brainfuck_trace_parse_depth--;
+				fprintf(stderr, "[trace:parse] %*s']' (loop end)\n", brainfuck_trace_parse_depth * 2, "");
+#endif
 				break;
 			case BRAINFUCK_TOKEN_LOOP_END:
 				return root;
@@ -368,6 +396,11 @@ BrainfuckInstruction * brainfuck_parse_substring_incremental(char *str, int *ptr
 			default:
 				continue;
 			}
+#ifdef BRAINFUCK_EXTENSION_TRACE
+			if (instruction->type != BRAINFUCK_TOKEN_LOOP_START)
+				fprintf(stderr, "[trace:parse] %*stype='%c' diff=%d\n", brainfuck_trace_parse_depth * 2, "",
+					instruction->type, instruction->difference);
+#endif
 			instruction->next = (BrainfuckInstruction *) malloc(sizeof(BrainfuckInstruction));
 			instruction->next->next = 0;
 			instruction->next->loop = 0;
@@ -474,6 +507,11 @@ void brainfuck_execute(BrainfuckInstruction *root, BrainfuckExecutionContext *co
 	BrainfuckInstruction *instruction = root;
 	int index;
 	while (instruction != NULL && instruction->type != BRAINFUCK_TOKEN_LOOP_END) {
+#ifdef BRAINFUCK_EXTENSION_TRACE
+		fprintf(stderr, "[trace:exec] type='%c' diff=%d idx=%d cell=%d\n",
+			instruction->type, instruction->difference, context->tape_index,
+			context->tape[context->tape_index]);
+#endif
 		switch (instruction->type) {
 		case BRAINFUCK_TOKEN_PLUS:
 			context->tape[context->tape_index] += instruction->difference;
