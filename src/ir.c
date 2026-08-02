@@ -26,6 +26,14 @@
 
 #define BRAINFUCK_IR_INITIAL_CAPACITY 64
 
+/**
+ * Maximum number of distinct cell offsets a multiply-loop candidate may
+ * 	touch before brainfuck_ir_optimize_multiply_loops gives up on it and
+ * 	leaves the loop as-is. Bodies with more distinct offsets than this
+ * 	are rare in practice and simply skip the optimization.
+ */
+#define BRAINFUCK_IR_MULADD_MAX_OFFSETS 64
+
 #ifdef BRAINFUCK_EXTENSION_TRACE
 /**
  * Current loop nesting depth, used to indent compile trace output.
@@ -98,7 +106,7 @@ static int brainfuck_ir_profile_row_cmp(const void *a, const void *b) {
  */
 static void brainfuck_ir_dump_profile(BrainfuckIR *ir, BrainfuckIRProfileEntry *profile, double total_time) {
 	BrainfuckIRProfileRow *rows = (BrainfuckIRProfileRow *) malloc(ir->size * sizeof(BrainfuckIRProfileRow));
-	BrainfuckIRProfileEntry opcode_totals[BRAINFUCK_IR_NOP + 1];
+	BrainfuckIRProfileEntry opcode_totals[BRAINFUCK_IR_OPCODE_COUNT];
 	size_t i, executed = 0, printed = 0;
 
 	for (i = 0; i < ir->size; i++) {
@@ -127,7 +135,7 @@ static void brainfuck_ir_dump_profile(BrainfuckIR *ir, BrainfuckIRProfileEntry *
 		fprintf(stderr, "[trace:profile] ... %zu more executed instructions omitted\n", executed - printed);
 	free(rows);
 
-	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
+	for (i = 0; i < BRAINFUCK_IR_OPCODE_COUNT; i++) {
 		opcode_totals[i].time = 0.0;
 		opcode_totals[i].hits = 0;
 	}
@@ -137,7 +145,7 @@ static void brainfuck_ir_dump_profile(BrainfuckIR *ir, BrainfuckIRProfileEntry *
 		opcode_totals[opcode].hits += profile[i].hits;
 	}
 	fprintf(stderr, "[trace:profile] --- per-opcode totals ---\n");
-	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
+	for (i = 0; i < BRAINFUCK_IR_OPCODE_COUNT; i++) {
 		if (opcode_totals[i].hits == 0)
 			continue;
 		fprintf(stderr, "[trace:profile] %-5s %10lu %8.6f %7.2f%%\n",
@@ -164,6 +172,7 @@ static size_t brainfuck_ir_push(BrainfuckIR *ir, BrainfuckIROpcode opcode, long 
 	}
 	ir->instructions[ir->size].opcode = opcode;
 	ir->instructions[ir->size].operand = operand;
+	ir->instructions[ir->size].operand2 = 0;
 	return ir->size++;
 }
 
@@ -266,6 +275,7 @@ static const char * brainfuck_ir_opcode_name(BrainfuckIROpcode opcode) {
 	case BRAINFUCK_IR_HALT: return "HALT";
 	case BRAINFUCK_IR_SET: return "SET";
 	case BRAINFUCK_IR_NOP: return "NOP";
+	case BRAINFUCK_IR_MULADD: return "MULADD";
 	default: return "?";
 	}
 }
@@ -276,14 +286,14 @@ static const char * brainfuck_ir_opcode_name(BrainfuckIROpcode opcode) {
  * @param ir The intermediate representation to dump.
  */
 static void brainfuck_ir_dump(BrainfuckIR *ir) {
-	unsigned long counts[BRAINFUCK_IR_NOP + 1] = {0};
+	unsigned long counts[BRAINFUCK_IR_OPCODE_COUNT] = {0};
 	size_t i;
 
 	for (i = 0; i < ir->size; i++)
 		counts[ir->instructions[i].opcode]++;
 
 	fprintf(stderr, "[trace:ir-dump] %zu instructions:", ir->size);
-	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
+	for (i = 0; i < BRAINFUCK_IR_OPCODE_COUNT; i++) {
 		if (counts[i] == 0)
 			continue;
 		fprintf(stderr, " %s=%lu", brainfuck_ir_opcode_name((BrainfuckIROpcode) i), counts[i]);
@@ -291,6 +301,111 @@ static void brainfuck_ir_dump(BrainfuckIR *ir) {
 	fprintf(stderr, "\n");
 }
 #endif
+
+/**
+ * A single (offset, net delta) pair accumulated while scanning a candidate
+ * 	multiply-loop body, used by brainfuck_ir_optimize_multiply_loops.
+ */
+typedef struct BrainfuckIRLoopDelta {
+	long offset;
+	long delta;
+} BrainfuckIRLoopDelta;
+
+/**
+ * Rewrites "multiply loops" - loops of the form [->+++<] that decrement the
+ * 	current cell by exactly 1 per iteration, touch only a fixed set of
+ * 	other cells at constant offsets from the pointer, and leave the
+ * 	pointer back where it started - into a handful of BRAINFUCK_IR_MULADD
+ * 	instructions plus a final BRAINFUCK_IR_SET 0.
+ *
+ * Because tape arithmetic is modulo 256, the net effect of such a loop does
+ * 	not depend on the order in which iterations run, only on how many
+ * 	there are - and since the counter is decremented by exactly 1 each
+ * 	time, that count is always the counter's starting value. So instead
+ * 	of running the body N times, this computes, for every other offset
+ * 	touched, the accumulated per-iteration delta and emits a single
+ * 	"cell[p+offset] += cell[p] * delta" instruction, collapsing an O(n)
+ * 	loop into O(1) work regardless of how large the counter is.
+ *
+ * A loop is left untouched (falling through to
+ * 	brainfuck_ir_optimize_clear_loops or running as a normal loop) if its
+ * 	body contains I/O, a nested loop, a BREAK, does not return the
+ * 	pointer to its starting position, or does not decrement the counter
+ * 	cell by exactly 1.
+ *
+ * @param ir The intermediate representation to rewrite in place.
+ */
+static void brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
+	size_t i, k;
+	for (i = 0; i + 1 < ir->size; i++) {
+		BrainfuckIRInstruction *jz = &ir->instructions[i];
+		size_t body_start = i + 1;
+		size_t body_end;
+		long ptr_offset;
+		int valid;
+		BrainfuckIRLoopDelta deltas[BRAINFUCK_IR_MULADD_MAX_OFFSETS];
+		size_t ndeltas;
+		size_t counter_idx;
+		size_t j;
+
+		if (jz->opcode != BRAINFUCK_IR_JZ)
+			continue;
+		body_end = (size_t) jz->operand - 1; /* index of the matching JNZ */
+		if (body_end >= ir->size || ir->instructions[body_end].opcode != BRAINFUCK_IR_JNZ ||
+				ir->instructions[body_end].operand != (long) i)
+			continue;
+
+		ptr_offset = 0;
+		valid = 1;
+		ndeltas = 0;
+		for (j = body_start; j < body_end && valid; j++) {
+			BrainfuckIRInstruction *instr = &ir->instructions[j];
+			if (instr->opcode == BRAINFUCK_IR_MOVE) {
+				ptr_offset += instr->operand;
+			} else if (instr->opcode == BRAINFUCK_IR_ADD) {
+				for (k = 0; k < ndeltas; k++)
+					if (deltas[k].offset == ptr_offset)
+						break;
+				if (k == ndeltas) {
+					if (ndeltas == BRAINFUCK_IR_MULADD_MAX_OFFSETS) {
+						valid = 0;
+						break;
+					}
+					deltas[k].offset = ptr_offset;
+					deltas[k].delta = 0;
+					ndeltas++;
+				}
+				deltas[k].delta += instr->operand;
+			} else {
+				valid = 0;
+			}
+		}
+		if (!valid || ptr_offset != 0)
+			continue;
+
+		for (counter_idx = 0; counter_idx < ndeltas; counter_idx++)
+			if (deltas[counter_idx].offset == 0)
+				break;
+		if (counter_idx == ndeltas || deltas[counter_idx].delta != -1)
+			continue;
+
+		k = body_start;
+		for (j = 0; j < ndeltas; j++) {
+			if (deltas[j].offset == 0 || deltas[j].delta == 0)
+				continue;
+			ir->instructions[k].opcode = BRAINFUCK_IR_MULADD;
+			ir->instructions[k].operand = deltas[j].offset;
+			ir->instructions[k].operand2 = deltas[j].delta;
+			k++;
+		}
+		ir->instructions[k].opcode = BRAINFUCK_IR_SET;
+		ir->instructions[k].operand = 0;
+		k++;
+		for (; k <= body_end; k++)
+			ir->instructions[k].opcode = BRAINFUCK_IR_NOP;
+		jz->opcode = BRAINFUCK_IR_NOP;
+	}
+}
 
 /**
  * Rewrites "clear loops" - a loop of the form [-] or [+] that consists of a
@@ -389,6 +504,7 @@ static void brainfuck_ir_optimize_compact(BrainfuckIR *ir) {
 void brainfuck_ir_optimize(BrainfuckIR *ir) {
 	if (ir == NULL)
 		return;
+	brainfuck_ir_optimize_multiply_loops(ir);
 	brainfuck_ir_optimize_clear_loops(ir);
 	brainfuck_ir_optimize_fold_set_add(ir);
 	brainfuck_ir_optimize_compact(ir);
@@ -509,6 +625,23 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 		}
 		case BRAINFUCK_IR_SET:
 			context->tape[context->tape_index] = instruction->operand;
+			break;
+		case BRAINFUCK_IR_MULADD:
+			if (instruction->operand >= 0) {
+				if (instruction->operand >= INT_MAX - (long) context->tape_size ||
+						(long) context->tape_index + instruction->operand >= (long) context->tape_size) {
+					fprintf(stderr, "error: tape memory out of bounds (overrun)\nexceeded the tape size of %zd cells\n", context->tape_size);
+					exit(EXIT_FAILURE);
+				}
+			} else {
+				if (-instruction->operand >= INT_MAX - (long) context->tape_size ||
+						(long) context->tape_index + instruction->operand < 0) {
+					fprintf(stderr, "error: tape memory out of bounds (underrun)\nundershot the tape size of %zd cells\n", context->tape_size);
+					exit(EXIT_FAILURE);
+				}
+			}
+			context->tape[context->tape_index + instruction->operand] +=
+				(unsigned char) (context->tape[context->tape_index] * instruction->operand2);
 			break;
 		case BRAINFUCK_IR_NOP:
 			break;

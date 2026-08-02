@@ -42,7 +42,19 @@ typedef enum BrainfuckIROpcode {
 	 * 	eliminated but the surrounding jump targets have not been
 	 * 	recomputed yet.
 	 */
-	BRAINFUCK_IR_NOP
+	BRAINFUCK_IR_NOP,
+	/**
+	 * Multiplies the current cell by a constant factor (operand2) and adds
+	 * 	the result to the cell at a fixed offset (operand) from the
+	 * 	current pointer. Emitted by the optimizer in place of "multiply
+	 * 	loops" such as [->+++<], collapsing an O(n) loop into O(1) work.
+	 */
+	BRAINFUCK_IR_MULADD,
+	/**
+	 * Sentinel marking the number of opcodes. Not a real instruction;
+	 * 	used to size per-opcode arrays (e.g. in the trace/profile code).
+	 */
+	BRAINFUCK_IR_OPCODE_COUNT
 } BrainfuckIROpcode;
 
 /**
@@ -58,9 +70,16 @@ typedef struct BrainfuckIRInstruction {
 	 * 	BRAINFUCK_IR_MOVE, the signed delta to apply. For
 	 * 	BRAINFUCK_IR_OUT and BRAINFUCK_IR_IN, the repeat count.
 	 * 	For BRAINFUCK_IR_JZ and BRAINFUCK_IR_JNZ, the index of the
-	 * 	instruction to jump to.
+	 * 	instruction to jump to. For BRAINFUCK_IR_MULADD, the offset
+	 * 	(relative to the current pointer) of the cell to add to.
 	 */
 	long operand;
+	/**
+	 * Second operand, only used by BRAINFUCK_IR_MULADD: the constant
+	 * 	factor to multiply the current cell by before adding it to the
+	 * 	cell at operand.
+	 */
+	long operand2;
 } BrainfuckIRInstruction;
 
 /**
@@ -95,7 +114,9 @@ BrainfuckIR * brainfuck_ir_compile(struct BrainfuckInstruction *root);
 /**
  * Runs a series of peephole optimization passes over the given intermediate
  * 	representation in place, e.g. rewriting "clear loops" like [-] into a
- * 	single BRAINFUCK_IR_SET instruction and eliminating dead instructions.
+ * 	single BRAINFUCK_IR_SET instruction, rewriting "multiply loops" like
+ * 	[->+++<] into BRAINFUCK_IR_MULADD instructions, and eliminating dead
+ * 	instructions.
  *
  * @param ir The intermediate representation to optimize.
  */
