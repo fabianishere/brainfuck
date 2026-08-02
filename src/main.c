@@ -40,11 +40,18 @@
  * @param name The name of this program (given by argv[0]).
  */
 void print_usage(char *name) {
-	fprintf(stderr, "usage: %s [-evh] [file...]\n", name);
+	fprintf(stderr, "usage: %s [-evhO] [file...]\n", name);
 	fprintf(stderr, "\t-e --eval\t\trun code directly\n");
+	fprintf(stderr, "\t-O --optimize\t\tenable engine optimizations\n");
 	fprintf(stderr, "\t-v --version\t\tshow version information\n");
 	fprintf(stderr, "\t-h --help\t\tshow a help message\n");
 }
+
+/**
+ * Whether IR optimizations should be applied before execution. Set via the
+ * 	-O/--optimize command line flag.
+ */
+static int brainfuck_optimize_enabled = 0;
 
 /**
  * Print the version information.
@@ -84,6 +91,8 @@ int run_file(FILE *file) {
 	}
 	brainfuck_add(state, brainfuck_parse_stream(file));
 	ir = brainfuck_ir_compile(state->root);
+	if (brainfuck_optimize_enabled)
+		brainfuck_ir_optimize(ir);
 	brainfuck_ir_execute(ir, context);
 	brainfuck_ir_destroy(ir);
 	brainfuck_destroy_context(context);
@@ -105,6 +114,8 @@ int run_string(char *code) {
 	BrainfuckIR *ir;
 	brainfuck_add(state, instruction);
 	ir = brainfuck_ir_compile(state->root);
+	if (brainfuck_optimize_enabled)
+		brainfuck_ir_optimize(ir);
 	brainfuck_ir_execute(ir, context);
 	brainfuck_ir_destroy(ir);
 	brainfuck_destroy_context(context);
@@ -152,6 +163,8 @@ void run_interactive_console() {
 		free(line);
 		brainfuck_add(state, instruction);
 		ir = brainfuck_ir_compile(instruction);
+		if (brainfuck_optimize_enabled)
+			brainfuck_ir_optimize(ir);
 		brainfuck_ir_execute(ir, context);
 		brainfuck_ir_destroy(ir);
 	}
@@ -164,6 +177,8 @@ void run_interactive_console() {
 		fflush(stdin);
 		brainfuck_add(state, instruction);
 		ir = brainfuck_ir_compile(instruction);
+		if (brainfuck_optimize_enabled)
+			brainfuck_ir_optimize(ir);
 		brainfuck_ir_execute(ir, context);
 		brainfuck_ir_destroy(ir);
 		printf(">> ");
@@ -175,6 +190,7 @@ void run_interactive_console() {
 static struct option long_options[] = {
 	{"help", no_argument, 0, 'h'},
 	{"eval", required_argument, 0, 'e'},
+	{"optimize", no_argument, 0, 'O'},
 	{"version", no_argument, 0, 'v'},
 	{0, 0, 0, 0}
 };
@@ -192,7 +208,7 @@ int main(int argc, char *argv[]) {
 
 	while (1) {
 		option_index = 0;
-		c = getopt_long (argc, argv, "vhe:",
+		c = getopt_long (argc, argv, "vhOe:",
 			long_options, &option_index);
 		if (c == -1)
 			break;
@@ -208,6 +224,9 @@ int main(int argc, char *argv[]) {
 		case 'v':
 			print_version();
 			return EXIT_SUCCESS;
+		case 'O':
+			brainfuck_optimize_enabled = 1;
+			break;
 		case 'e':
 			return run_string((char *) optarg);
 		case '?':

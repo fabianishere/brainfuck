@@ -146,6 +146,8 @@ static const char * brainfuck_ir_opcode_name(BrainfuckIROpcode opcode) {
 	case BRAINFUCK_IR_JNZ: return "JNZ";
 	case BRAINFUCK_IR_BREAK: return "BREAK";
 	case BRAINFUCK_IR_HALT: return "HALT";
+	case BRAINFUCK_IR_SET: return "SET";
+	case BRAINFUCK_IR_NOP: return "NOP";
 	default: return "?";
 	}
 }
@@ -165,6 +167,108 @@ static void brainfuck_ir_dump(BrainfuckIR *ir) {
 	}
 }
 #endif
+
+/**
+ * Rewrites "clear loops" - a loop of the form [-] or [+] that consists of a
+ * 	single ADD with an odd operand - into a single BRAINFUCK_IR_SET 0
+ * 	instruction, turning the JZ/JNZ pair into no-ops.
+ *
+ * An odd operand is required because only then is gcd(operand, 256) == 1,
+ * 	guaranteeing the loop always terminates with the cell at zero
+ * 	regardless of its starting value.
+ *
+ * @param ir The intermediate representation to rewrite in place.
+ */
+static void brainfuck_ir_optimize_clear_loops(BrainfuckIR *ir) {
+	size_t i;
+	for (i = 0; i + 2 < ir->size; i++) {
+		BrainfuckIRInstruction *jz = &ir->instructions[i];
+		BrainfuckIRInstruction *body = &ir->instructions[i + 1];
+		BrainfuckIRInstruction *jnz = &ir->instructions[i + 2];
+
+		if (jz->opcode != BRAINFUCK_IR_JZ || jnz->opcode != BRAINFUCK_IR_JNZ)
+			continue;
+		if (jz->operand != (long) (i + 3) || jnz->operand != (long) i)
+			continue;
+		if (body->opcode != BRAINFUCK_IR_ADD || (body->operand % 2) == 0)
+			continue;
+
+		jz->opcode = BRAINFUCK_IR_SET;
+		jz->operand = 0;
+		body->opcode = BRAINFUCK_IR_NOP;
+		jnz->opcode = BRAINFUCK_IR_NOP;
+	}
+}
+
+/**
+ * Folds a BRAINFUCK_IR_SET instruction that is immediately followed (modulo
+ * 	NOPs) by an BRAINFUCK_IR_ADD on the same cell into a single SET,
+ * 	eliminating the redundant ADD. This commonly triggers right after
+ * 	clear-loop rewriting, e.g. "[-]+++" becomes "SET 3" instead of
+ * 	"SET 0; ADD 3".
+ *
+ * @param ir The intermediate representation to rewrite in place.
+ */
+static void brainfuck_ir_optimize_fold_set_add(BrainfuckIR *ir) {
+	size_t i, j;
+	for (i = 0; i < ir->size; i++) {
+		if (ir->instructions[i].opcode != BRAINFUCK_IR_SET)
+			continue;
+		j = i + 1;
+		while (j < ir->size && ir->instructions[j].opcode == BRAINFUCK_IR_NOP)
+			j++;
+		if (j < ir->size && ir->instructions[j].opcode == BRAINFUCK_IR_ADD) {
+			ir->instructions[i].operand += ir->instructions[j].operand;
+			ir->instructions[j].opcode = BRAINFUCK_IR_NOP;
+		}
+	}
+}
+
+/**
+ * Compacts the intermediate representation by removing all
+ * 	BRAINFUCK_IR_NOP instructions, remapping the jump targets of the
+ * 	remaining BRAINFUCK_IR_JZ/BRAINFUCK_IR_JNZ instructions accordingly.
+ *
+ * @param ir The intermediate representation to compact in place.
+ */
+static void brainfuck_ir_optimize_compact(BrainfuckIR *ir) {
+	size_t *remap = (size_t *) malloc(ir->size * sizeof(size_t));
+	size_t i, write = 0;
+
+	for (i = 0; i < ir->size; i++) {
+		remap[i] = write;
+		if (ir->instructions[i].opcode != BRAINFUCK_IR_NOP)
+			write++;
+	}
+
+	write = 0;
+	for (i = 0; i < ir->size; i++) {
+		if (ir->instructions[i].opcode == BRAINFUCK_IR_NOP)
+			continue;
+		ir->instructions[write] = ir->instructions[i];
+		if (ir->instructions[write].opcode == BRAINFUCK_IR_JZ ||
+				ir->instructions[write].opcode == BRAINFUCK_IR_JNZ)
+			ir->instructions[write].operand = (long) remap[ir->instructions[write].operand];
+		write++;
+	}
+	ir->size = write;
+
+	free(remap);
+}
+
+/**
+ * Runs a series of peephole optimization passes over the given intermediate
+ * 	representation in place.
+ *
+ * @param ir The intermediate representation to optimize.
+ */
+void brainfuck_ir_optimize(BrainfuckIR *ir) {
+	if (ir == NULL)
+		return;
+	brainfuck_ir_optimize_clear_loops(ir);
+	brainfuck_ir_optimize_fold_set_add(ir);
+	brainfuck_ir_optimize_compact(ir);
+}
 
 /**
  * Executes the given intermediate representation.
@@ -261,6 +365,11 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 			printf("\n");
 			break;
 		}
+		case BRAINFUCK_IR_SET:
+			context->tape[context->tape_index] = instruction->operand;
+			break;
+		case BRAINFUCK_IR_NOP:
+			break;
 		case BRAINFUCK_IR_HALT:
 			return;
 		default:

@@ -31,7 +31,18 @@ typedef enum BrainfuckIROpcode {
 	BRAINFUCK_IR_JZ,
 	BRAINFUCK_IR_JNZ,
 	BRAINFUCK_IR_BREAK,
-	BRAINFUCK_IR_HALT
+	BRAINFUCK_IR_HALT,
+	/**
+	 * Sets the current cell to an absolute value (operand). Emitted by the
+	 * 	optimizer in place of "clear loops" such as [-] and [+].
+	 */
+	BRAINFUCK_IR_SET,
+	/**
+	 * A no-op, left behind by the optimizer where an instruction was
+	 * 	eliminated but the surrounding jump targets have not been
+	 * 	recomputed yet.
+	 */
+	BRAINFUCK_IR_NOP
 } BrainfuckIROpcode;
 
 /**
@@ -80,6 +91,15 @@ typedef struct BrainfuckIR {
  * @return The compiled intermediate representation.
  */
 BrainfuckIR * brainfuck_ir_compile(struct BrainfuckInstruction *root);
+
+/**
+ * Runs a series of peephole optimization passes over the given intermediate
+ * 	representation in place, e.g. rewriting "clear loops" like [-] into a
+ * 	single BRAINFUCK_IR_SET instruction and eliminating dead instructions.
+ *
+ * @param ir The intermediate representation to optimize.
+ */
+void brainfuck_ir_optimize(BrainfuckIR *ir);
 
 /**
  * Executes the given intermediate representation.
