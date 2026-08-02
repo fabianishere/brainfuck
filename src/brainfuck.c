@@ -17,7 +17,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <limits.h>
 #include <assert.h>
 
 #include <brainfuck.h>
@@ -491,99 +490,6 @@ void brainfuck_destroy_context(BrainfuckExecutionContext *context) {
 	free(context->tape);
 	free(context);
 	context = 0;
-}
-
-/**
- * Executes the given linked list containing instructions.
- * 
- * @param root The start of the linked list of instructions you want
- * 	to execute.
- * @param context The context of this execution that contains the tape and
- *	other execution related variables.
- */
-void brainfuck_execute(BrainfuckInstruction *root, BrainfuckExecutionContext *context) {
-	if (root == NULL || context == NULL)
-		return;
-	BrainfuckInstruction *instruction = root;
-	int index;
-	while (instruction != NULL && instruction->type != BRAINFUCK_TOKEN_LOOP_END) {
-#ifdef BRAINFUCK_EXTENSION_TRACE
-		fprintf(stderr, "[trace:exec] type='%c' diff=%d idx=%d cell=%d\n",
-			instruction->type, instruction->difference, context->tape_index,
-			context->tape[context->tape_index]);
-#endif
-		switch (instruction->type) {
-		case BRAINFUCK_TOKEN_PLUS:
-			context->tape[context->tape_index] += instruction->difference;
-			break;
-		case BRAINFUCK_TOKEN_MINUS:
-			context->tape[context->tape_index] -= instruction->difference;
-			break;
-		case BRAINFUCK_TOKEN_NEXT:
-			if (instruction->difference >= INT_MAX - (long) context->tape_size ||
-					(long) context->tape_index + instruction->difference >= (long) context->tape_size) {
-				fprintf(stderr, "error: tape memory out of bounds (overrun)\nexceeded the tape size of %zd cells\n", context->tape_size);
-				exit(EXIT_FAILURE);
-			}
-			context->tape_index += instruction->difference;
-			break;
-		case BRAINFUCK_TOKEN_PREVIOUS:
-			if (instruction->difference >= INT_MAX - (long) context->tape_size ||
-                    (long) context->tape_index - instruction->difference < 0) {
-				fprintf(stderr, "error: tape memory out of bounds (underrun)\nundershot the tape size of %zd cells\n", context->tape_size);
-				exit(EXIT_FAILURE);
-			}
-			context->tape_index -= instruction->difference;
-			break;
-		case BRAINFUCK_TOKEN_OUTPUT:
-			for (index = 0; index < instruction->difference; index++)
-				context->output_handler(context->tape[context->tape_index]);
-			break;
-		case BRAINFUCK_TOKEN_INPUT:
-			for (index = 0; index < instruction->difference; index++) {
-				char input = context->input_handler();
-				if (input == EOF) {
-					if (BRAINFUCK_EOF_BEHAVIOR != 1)
-						context->tape[context->tape_index] = BRAINFUCK_EOF_BEHAVIOR;
-				} else {
-					context->tape[context->tape_index] = input;
-				}
-			}
-			break;
-		case BRAINFUCK_TOKEN_LOOP_START:
-			while(context->tape[context->tape_index])
-				brainfuck_execute(instruction->loop, context);
-			break;
-		case BRAINFUCK_TOKEN_BREAK: {
-			int low  = context->tape_index - 10;
-			if (low < 0) low = 0;
-			int high = low + 21;
-			if (high >= (int) context->tape_size) 
-				high = context->tape_size-1;
-			for (index = low; index < high; index++)
-				printf("%i\t", index);
-			printf("\n");
-			for (index = low; index < high; index++)
-				printf("%d\t", context->tape[index]);
-			printf("\n");
-			for (index = low; index < high; index++)
-				if (index == context->tape_index)
-					printf("^\t");
-			else
-				printf(" \t");
-			printf("\n");
-			break;
-		}
-		default:
-			return;
-		}
-		instruction = instruction->next;
-
-		if (context->shouldStop == 1) {
-			instruction = NULL;
-			return;
-		}
-	}
 }
 
 /*

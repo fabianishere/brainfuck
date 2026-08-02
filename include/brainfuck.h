@@ -277,16 +277,6 @@ void brainfuck_destroy_state(struct BrainfuckState *);
 void brainfuck_destroy_context(struct BrainfuckExecutionContext *);
 
 /**
- * Executes the given linked list containing instructions.
- *
- * @param root The start of the linked list of instructions you want
- * 	to execute.
- * @param context The context of this execution that contains the tape and
- *	other execution related variables.
- */
-void brainfuck_execute(struct BrainfuckInstruction *, struct BrainfuckExecutionContext *);
-
-/**
  * Stops the currently running program referenced by the given execution context.
  *
  * @param context The context of this execution that contains the tape and
