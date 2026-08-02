@@ -236,7 +236,8 @@ int main(int argc, char *argv[]) {
 			abort();
 		}
 	}
-	if (argc > 1) {
+	i = optind;
+	if (i < argc) {
 		while (i < argc)
 			if (run_file(fopen(argv[i++], "r")) == EXIT_FAILURE)
 				fprintf(stderr, "error: failed to read file %s\n", argv[i - 1]);
