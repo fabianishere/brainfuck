@@ -20,6 +20,10 @@
 
 #include <brainfuck_ir.h>
 
+#ifdef BRAINFUCK_EXTENSION_TRACE
+#include <time.h>
+#endif
+
 #define BRAINFUCK_IR_INITIAL_CAPACITY 64
 
 #ifdef BRAINFUCK_EXTENSION_TRACE
@@ -27,6 +31,104 @@
  * Current loop nesting depth, used to indent compile trace output.
  */
 static int brainfuck_ir_trace_compile_depth = 0;
+
+/**
+ * Returns a human-readable name for the given opcode. Defined further down;
+ * 	forward declared here so the profiler (which appears earlier in the
+ * 	file, next to the rest of the trace machinery) can use it.
+ */
+static const char * brainfuck_ir_opcode_name(BrainfuckIROpcode opcode);
+
+/**
+ * Per-instruction profiling data gathered while executing under
+ * 	BRAINFUCK_EXTENSION_TRACE: how much wall-clock time was spent
+ * 	dispatching a given instruction (by index into the IR array) and how
+ * 	many times it was hit.
+ */
+typedef struct BrainfuckIRProfileEntry {
+	double time;
+	unsigned long hits;
+} BrainfuckIRProfileEntry;
+
+/**
+ * Returns the current monotonic time in seconds.
+ */
+static double brainfuck_ir_trace_now(void) {
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (double) ts.tv_sec + (double) ts.tv_nsec / 1e9;
+}
+
+/**
+ * A single row used when sorting the profile by descending total time.
+ */
+typedef struct BrainfuckIRProfileRow {
+	size_t ip;
+	BrainfuckIRProfileEntry entry;
+} BrainfuckIRProfileRow;
+
+/**
+ * Comparator sorting BrainfuckIRProfileRow entries by descending total time.
+ */
+static int brainfuck_ir_profile_row_cmp(const void *a, const void *b) {
+	double ta = ((const BrainfuckIRProfileRow *) a)->entry.time;
+	double tb = ((const BrainfuckIRProfileRow *) b)->entry.time;
+	if (ta < tb) return 1;
+	if (ta > tb) return -1;
+	return 0;
+}
+
+/**
+ * Prints a profile of where execution time was spent, broken down both
+ * 	per-instruction (sorted by descending total time, so the hottest
+ * 	loops surface first) and aggregated per-opcode.
+ *
+ * @param ir The intermediate representation that was executed.
+ * @param profile The per-instruction timing data, indexed by ip.
+ * @param total_time The total wall-clock time spent in brainfuck_ir_execute.
+ */
+static void brainfuck_ir_dump_profile(BrainfuckIR *ir, BrainfuckIRProfileEntry *profile, double total_time) {
+	BrainfuckIRProfileRow *rows = (BrainfuckIRProfileRow *) malloc(ir->size * sizeof(BrainfuckIRProfileRow));
+	BrainfuckIRProfileEntry opcode_totals[BRAINFUCK_IR_NOP + 1];
+	size_t i;
+
+	for (i = 0; i < ir->size; i++) {
+		rows[i].ip = i;
+		rows[i].entry = profile[i];
+	}
+	qsort(rows, ir->size, sizeof(BrainfuckIRProfileRow), brainfuck_ir_profile_row_cmp);
+
+	fprintf(stderr, "[trace:profile] total execution time: %.6fs\n", total_time);
+	fprintf(stderr, "[trace:profile] %8s %-5s %10s %10s %8s %8s\n",
+		"ip", "op", "operand", "hits", "time(s)", "% total");
+	for (i = 0; i < ir->size; i++) {
+		if (rows[i].entry.hits == 0)
+			continue;
+		fprintf(stderr, "[trace:profile] %8zu %-5s %10ld %10lu %8.6f %7.2f%%\n",
+			rows[i].ip, brainfuck_ir_opcode_name(ir->instructions[rows[i].ip].opcode),
+			ir->instructions[rows[i].ip].operand, rows[i].entry.hits, rows[i].entry.time,
+			total_time > 0 ? 100.0 * rows[i].entry.time / total_time : 0.0);
+	}
+	free(rows);
+
+	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
+		opcode_totals[i].time = 0.0;
+		opcode_totals[i].hits = 0;
+	}
+	for (i = 0; i < ir->size; i++) {
+		BrainfuckIROpcode opcode = ir->instructions[i].opcode;
+		opcode_totals[opcode].time += profile[i].time;
+		opcode_totals[opcode].hits += profile[i].hits;
+	}
+	fprintf(stderr, "[trace:profile] --- per-opcode totals ---\n");
+	for (i = 0; i <= BRAINFUCK_IR_NOP; i++) {
+		if (opcode_totals[i].hits == 0)
+			continue;
+		fprintf(stderr, "[trace:profile] %-5s %10lu %8.6f %7.2f%%\n",
+			brainfuck_ir_opcode_name((BrainfuckIROpcode) i), opcode_totals[i].hits, opcode_totals[i].time,
+			total_time > 0 ? 100.0 * opcode_totals[i].time / total_time : 0.0);
+	}
+}
 #endif
 
 /**
@@ -281,18 +383,37 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 	size_t ip;
 	long index;
 	BrainfuckIRInstruction *instruction;
+#ifdef BRAINFUCK_EXTENSION_TRACE
+	BrainfuckIRProfileEntry *profile;
+	double trace_exec_start;
+	double trace_instr_start;
+#define BRAINFUCK_IR_PROFILE_HIT() do { \
+		profile[ip].time += brainfuck_ir_trace_now() - trace_instr_start; \
+		profile[ip].hits++; \
+	} while (0)
+#define BRAINFUCK_IR_PROFILE_FINISH() do { \
+		brainfuck_ir_dump_profile(ir, profile, brainfuck_ir_trace_now() - trace_exec_start); \
+		free(profile); \
+	} while (0)
+#else
+#define BRAINFUCK_IR_PROFILE_HIT() ((void) 0)
+#define BRAINFUCK_IR_PROFILE_FINISH() ((void) 0)
+#endif
 
 	if (ir == NULL || context == NULL)
 		return;
 
 #ifdef BRAINFUCK_EXTENSION_TRACE
 	brainfuck_ir_dump(ir);
+	profile = (BrainfuckIRProfileEntry *) calloc(ir->size, sizeof(BrainfuckIRProfileEntry));
+	trace_exec_start = brainfuck_ir_trace_now();
 #endif
 
 	ip = 0;
 	while (ip < ir->size) {
 		instruction = &ir->instructions[ip];
 #ifdef BRAINFUCK_EXTENSION_TRACE
+		trace_instr_start = brainfuck_ir_trace_now();
 		fprintf(stderr, "[trace:ir-exec] ip=%zu opcode=%d operand=%ld idx=%d cell=%d\n",
 			ip, instruction->opcode, instruction->operand, context->tape_index,
 			context->tape[context->tape_index]);
@@ -334,12 +455,14 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 			break;
 		case BRAINFUCK_IR_JZ:
 			if (context->tape[context->tape_index] == 0) {
+				BRAINFUCK_IR_PROFILE_HIT();
 				ip = (size_t) instruction->operand;
 				continue;
 			}
 			break;
 		case BRAINFUCK_IR_JNZ:
 			if (context->tape[context->tape_index] != 0) {
+				BRAINFUCK_IR_PROFILE_HIT();
 				ip = (size_t) instruction->operand;
 				continue;
 			}
@@ -371,16 +494,27 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 		case BRAINFUCK_IR_NOP:
 			break;
 		case BRAINFUCK_IR_HALT:
+			BRAINFUCK_IR_PROFILE_HIT();
+			BRAINFUCK_IR_PROFILE_FINISH();
 			return;
 		default:
+			BRAINFUCK_IR_PROFILE_HIT();
+			BRAINFUCK_IR_PROFILE_FINISH();
 			return;
 		}
 
-		if (context->shouldStop == 1)
+		BRAINFUCK_IR_PROFILE_HIT();
+
+		if (context->shouldStop == 1) {
+			BRAINFUCK_IR_PROFILE_FINISH();
 			return;
+		}
 
 		ip++;
 	}
+	BRAINFUCK_IR_PROFILE_FINISH();
+#undef BRAINFUCK_IR_PROFILE_HIT
+#undef BRAINFUCK_IR_PROFILE_FINISH
 }
 
 /**
