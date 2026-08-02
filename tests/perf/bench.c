@@ -109,9 +109,12 @@ int main(int argc, char *argv[]) {
 	baseline_time = time_execute(baseline_ir, tape_size);
 	optimized_time = time_execute(optimized_ir, tape_size);
 
-	printf("%-30s baseline: %8.4fs   optimized: %8.4fs   speedup: %.2fx\n",
-		argv[1], baseline_time, optimized_time,
-		optimized_time > 0 ? baseline_time / optimized_time : 0.0);
+	printf("%-30s baseline: %8.4fs   optimized: %8.4fs   speedup: ",
+		argv[1], baseline_time, optimized_time);
+	if (optimized_time > 0)
+		printf("%.2fx\n", baseline_time / optimized_time);
+	else
+		printf("immeasurable (optimized run too fast to time)\n");
 
 	brainfuck_ir_destroy(baseline_ir);
 	brainfuck_ir_destroy(optimized_ir);

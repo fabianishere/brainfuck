@@ -316,11 +316,22 @@ static void brainfuck_ir_dump(BrainfuckIR *ir) {
  * 	it, the cell becomes fully "known": from that point on `value` is the
  * 	actual compile-time-known contents, and further ADDs simply fold into
  * 	it directly instead of accumulating a per-iteration delta.
+ *
+ * `assumed_zero` marks a cell that a BRAINFUCK_IR_MULADD/BRAINFUCK_IR_CSET
+ * 	needed to read while it was still in delta mode. Rather than reject
+ * 	the loop outright, the scanner optimistically treats the value at
+ * 	that point (its accumulated delta so far) as if the cell started the
+ * 	iteration at 0 - true by brainfuck's zero-initialized tape for a
+ * 	genuinely fresh scratch cell, and true for every iteration after the
+ * 	first by induction, PROVIDED the cell ends the body back at known 0:
+ * 	that final check (in brainfuck_ir_optimize_multiply_loops) is what
+ * 	makes the assumption self-consistent rather than a guess.
  */
 typedef struct BrainfuckIRLoopState {
 	long offset;
 	int known;
 	long value;
+	int assumed_zero;
 } BrainfuckIRLoopState;
 
 /**
@@ -339,6 +350,7 @@ static BrainfuckIRLoopState * brainfuck_ir_loop_state(BrainfuckIRLoopState *stat
 	states[*nstates].offset = offset;
 	states[*nstates].known = 0;
 	states[*nstates].value = 0;
+	states[*nstates].assumed_zero = 0;
 	return &states[(*nstates)++];
 }
 
@@ -420,14 +432,18 @@ static int brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
 				break;
 			case BRAINFUCK_IR_MULADD:
 				source = brainfuck_ir_loop_state(states, &nstates, ptr_offset);
-				if (source == NULL || !source->known) { valid = 0; break; }
+				if (source == NULL) { valid = 0; break; }
+				if (!source->known)
+					source->assumed_zero = 1;
 				entry = brainfuck_ir_loop_state(states, &nstates, ptr_offset + instr->operand);
 				if (entry == NULL) { valid = 0; break; }
 				entry->value += (long) (unsigned char) source->value * instr->operand2;
 				break;
 			case BRAINFUCK_IR_CSET:
 				source = brainfuck_ir_loop_state(states, &nstates, ptr_offset);
-				if (source == NULL || !source->known) { valid = 0; break; }
+				if (source == NULL) { valid = 0; break; }
+				if (!source->known)
+					source->assumed_zero = 1;
 				if ((unsigned char) source->value != 0) {
 					entry = brainfuck_ir_loop_state(states, &nstates, ptr_offset + instr->operand);
 					if (entry == NULL) { valid = 0; break; }
@@ -443,6 +459,20 @@ static int brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
 			}
 		}
 		if (!valid || ptr_offset != 0)
+			continue;
+
+		/*
+		 * Verify every cell we optimistically assumed started the
+		 * iteration at 0 actually ends the body back at known 0. If it
+		 * does, the assumption is self-consistent (sound by induction
+		 * for iterations 2..N, and by brainfuck's zero-initialized tape
+		 * for a fresh scratch cell on iteration 1); if not, we can't
+		 * trust what we read from it, so reject the whole collapse.
+		 */
+		for (j = 0; j < nstates && valid; j++)
+			if (states[j].assumed_zero && (!states[j].known || (unsigned char) states[j].value != 0))
+				valid = 0;
+		if (!valid)
 			continue;
 
 		counter = NULL;
