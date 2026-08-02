@@ -276,6 +276,7 @@ static const char * brainfuck_ir_opcode_name(BrainfuckIROpcode opcode) {
 	case BRAINFUCK_IR_SET: return "SET";
 	case BRAINFUCK_IR_NOP: return "NOP";
 	case BRAINFUCK_IR_MULADD: return "MULADD";
+	case BRAINFUCK_IR_CSET: return "CSET";
 	default: return "?";
 	}
 }
@@ -303,50 +304,92 @@ static void brainfuck_ir_dump(BrainfuckIR *ir) {
 #endif
 
 /**
- * A single (offset, net delta) pair accumulated while scanning a candidate
- * 	multiply-loop body, used by brainfuck_ir_optimize_multiply_loops.
+ * Compile-time-tracked state of a single cell offset while symbolically
+ * 	scanning one pass through a candidate multiply-loop body, used by
+ * 	brainfuck_ir_optimize_multiply_loops.
+ *
+ * A cell starts out (implicitly) in "delta" mode: its starting value is
+ * 	unknown (inherited from outside the loop), but every ADD seen for it
+ * 	contributes a fixed amount per iteration, tracked in `value`. If a
+ * 	SET or an already-collapsed nested write (BRAINFUCK_IR_SET,
+ * 	BRAINFUCK_IR_CSET, BRAINFUCK_IR_MULADD reading a known cell) touches
+ * 	it, the cell becomes fully "known": from that point on `value` is the
+ * 	actual compile-time-known contents, and further ADDs simply fold into
+ * 	it directly instead of accumulating a per-iteration delta.
  */
-typedef struct BrainfuckIRLoopDelta {
+typedef struct BrainfuckIRLoopState {
 	long offset;
-	long delta;
-} BrainfuckIRLoopDelta;
+	int known;
+	long value;
+} BrainfuckIRLoopState;
+
+/**
+ * Finds (or creates, defaulting to unknown delta-mode with delta 0) the
+ * 	tracked state for the given offset.
+ *
+ * @return The state entry, or NULL if the table is full.
+ */
+static BrainfuckIRLoopState * brainfuck_ir_loop_state(BrainfuckIRLoopState *states, size_t *nstates, long offset) {
+	size_t i;
+	for (i = 0; i < *nstates; i++)
+		if (states[i].offset == offset)
+			return &states[i];
+	if (*nstates == BRAINFUCK_IR_MULADD_MAX_OFFSETS)
+		return NULL;
+	states[*nstates].offset = offset;
+	states[*nstates].known = 0;
+	states[*nstates].value = 0;
+	return &states[(*nstates)++];
+}
 
 /**
  * Rewrites "multiply loops" - loops of the form [->+++<] that decrement the
  * 	current cell by exactly 1 per iteration, touch only a fixed set of
  * 	other cells at constant offsets from the pointer, and leave the
- * 	pointer back where it started - into a handful of BRAINFUCK_IR_MULADD
- * 	instructions plus a final BRAINFUCK_IR_SET 0.
+ * 	pointer back where it started - into a handful of BRAINFUCK_IR_MULADD/
+ * 	BRAINFUCK_IR_CSET instructions plus a final BRAINFUCK_IR_SET 0.
  *
  * Because tape arithmetic is modulo 256, the net effect of such a loop does
  * 	not depend on the order in which iterations run, only on how many
  * 	there are - and since the counter is decremented by exactly 1 each
  * 	time, that count is always the counter's starting value. So instead
- * 	of running the body N times, this computes, for every other offset
- * 	touched, the accumulated per-iteration delta and emits a single
- * 	"cell[p+offset] += cell[p] * delta" instruction, collapsing an O(n)
- * 	loop into O(1) work regardless of how large the counter is.
+ * 	of running the body N times, this symbolically evaluates one pass
+ * 	through the body (see BrainfuckIRLoopState) and, for every other
+ * 	offset touched, emits either a BRAINFUCK_IR_MULADD (if it only ever
+ * 	accumulated a per-iteration delta) or a BRAINFUCK_IR_CSET (if it was
+ * 	ever assigned an absolute value, e.g. by an already-collapsed nested
+ * 	loop) - collapsing an O(n) loop into O(1) work regardless of how
+ * 	large the counter is.
+ *
+ * Because this also understands BRAINFUCK_IR_SET/CSET/MULADD as body
+ * 	instructions, running this pass to a fixed point (interleaved with
+ * 	brainfuck_ir_optimize_compact so indices stay valid) collapses nested
+ * 	multiply loops bottom-up: once an inner loop collapses to straight-
+ * 	line code, its enclosing loop's body may become eligible in turn.
  *
  * A loop is left untouched (falling through to
  * 	brainfuck_ir_optimize_clear_loops or running as a normal loop) if its
- * 	body contains I/O, a nested loop, a BREAK, does not return the
+ * 	body contains I/O, an unresolved nested loop, a BREAK, a MULADD/CSET
+ * 	whose source cell isn't compile-time known, does not return the
  * 	pointer to its starting position, or does not decrement the counter
  * 	cell by exactly 1.
  *
  * @param ir The intermediate representation to rewrite in place.
+ * @return The number of loops collapsed.
  */
-static void brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
-	size_t i, k;
+static int brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
+	size_t i;
+	int changed = 0;
 	for (i = 0; i + 1 < ir->size; i++) {
 		BrainfuckIRInstruction *jz = &ir->instructions[i];
 		size_t body_start = i + 1;
 		size_t body_end;
 		long ptr_offset;
 		int valid;
-		BrainfuckIRLoopDelta deltas[BRAINFUCK_IR_MULADD_MAX_OFFSETS];
-		size_t ndeltas;
-		size_t counter_idx;
-		size_t j;
+		BrainfuckIRLoopState states[BRAINFUCK_IR_MULADD_MAX_OFFSETS];
+		size_t nstates;
+		BrainfuckIRLoopState *counter, *entry, *source;
+		size_t j, k;
 
 		if (jz->opcode != BRAINFUCK_IR_JZ)
 			continue;
@@ -357,46 +400,72 @@ static void brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
 
 		ptr_offset = 0;
 		valid = 1;
-		ndeltas = 0;
+		nstates = 0;
 		for (j = body_start; j < body_end && valid; j++) {
 			BrainfuckIRInstruction *instr = &ir->instructions[j];
-			if (instr->opcode == BRAINFUCK_IR_MOVE) {
+			switch (instr->opcode) {
+			case BRAINFUCK_IR_MOVE:
 				ptr_offset += instr->operand;
-			} else if (instr->opcode == BRAINFUCK_IR_ADD) {
-				for (k = 0; k < ndeltas; k++)
-					if (deltas[k].offset == ptr_offset)
-						break;
-				if (k == ndeltas) {
-					if (ndeltas == BRAINFUCK_IR_MULADD_MAX_OFFSETS) {
-						valid = 0;
-						break;
-					}
-					deltas[k].offset = ptr_offset;
-					deltas[k].delta = 0;
-					ndeltas++;
+				break;
+			case BRAINFUCK_IR_ADD:
+				entry = brainfuck_ir_loop_state(states, &nstates, ptr_offset);
+				if (entry == NULL) { valid = 0; break; }
+				entry->value += instr->operand;
+				break;
+			case BRAINFUCK_IR_SET:
+				entry = brainfuck_ir_loop_state(states, &nstates, ptr_offset);
+				if (entry == NULL) { valid = 0; break; }
+				entry->known = 1;
+				entry->value = instr->operand;
+				break;
+			case BRAINFUCK_IR_MULADD:
+				source = brainfuck_ir_loop_state(states, &nstates, ptr_offset);
+				if (source == NULL || !source->known) { valid = 0; break; }
+				entry = brainfuck_ir_loop_state(states, &nstates, ptr_offset + instr->operand);
+				if (entry == NULL) { valid = 0; break; }
+				entry->value += (long) (unsigned char) source->value * instr->operand2;
+				break;
+			case BRAINFUCK_IR_CSET:
+				source = brainfuck_ir_loop_state(states, &nstates, ptr_offset);
+				if (source == NULL || !source->known) { valid = 0; break; }
+				if ((unsigned char) source->value != 0) {
+					entry = brainfuck_ir_loop_state(states, &nstates, ptr_offset + instr->operand);
+					if (entry == NULL) { valid = 0; break; }
+					entry->known = 1;
+					entry->value = instr->operand2;
 				}
-				deltas[k].delta += instr->operand;
-			} else {
+				break;
+			case BRAINFUCK_IR_NOP:
+				break;
+			default:
 				valid = 0;
+				break;
 			}
 		}
 		if (!valid || ptr_offset != 0)
 			continue;
 
-		for (counter_idx = 0; counter_idx < ndeltas; counter_idx++)
-			if (deltas[counter_idx].offset == 0)
-				break;
-		if (counter_idx == ndeltas || deltas[counter_idx].delta != -1)
+		counter = NULL;
+		for (j = 0; j < nstates; j++)
+			if (states[j].offset == 0) { counter = &states[j]; break; }
+		if (counter == NULL || counter->known || counter->value != -1)
 			continue;
 
 		k = body_start;
-		for (j = 0; j < ndeltas; j++) {
-			if (deltas[j].offset == 0 || deltas[j].delta == 0)
+		for (j = 0; j < nstates; j++) {
+			if (states[j].offset == 0)
 				continue;
-			ir->instructions[k].opcode = BRAINFUCK_IR_MULADD;
-			ir->instructions[k].operand = deltas[j].offset;
-			ir->instructions[k].operand2 = deltas[j].delta;
-			k++;
+			if (states[j].known) {
+				ir->instructions[k].opcode = BRAINFUCK_IR_CSET;
+				ir->instructions[k].operand = states[j].offset;
+				ir->instructions[k].operand2 = states[j].value;
+				k++;
+			} else if (states[j].value != 0) {
+				ir->instructions[k].opcode = BRAINFUCK_IR_MULADD;
+				ir->instructions[k].operand = states[j].offset;
+				ir->instructions[k].operand2 = states[j].value;
+				k++;
+			}
 		}
 		ir->instructions[k].opcode = BRAINFUCK_IR_SET;
 		ir->instructions[k].operand = 0;
@@ -404,7 +473,9 @@ static void brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
 		for (; k <= body_end; k++)
 			ir->instructions[k].opcode = BRAINFUCK_IR_NOP;
 		jz->opcode = BRAINFUCK_IR_NOP;
+		changed++;
 	}
+	return changed;
 }
 
 /**
@@ -417,9 +488,11 @@ static void brainfuck_ir_optimize_multiply_loops(BrainfuckIR *ir) {
  * 	regardless of its starting value.
  *
  * @param ir The intermediate representation to rewrite in place.
+ * @return The number of loops collapsed.
  */
-static void brainfuck_ir_optimize_clear_loops(BrainfuckIR *ir) {
+static int brainfuck_ir_optimize_clear_loops(BrainfuckIR *ir) {
 	size_t i;
+	int changed = 0;
 	for (i = 0; i + 2 < ir->size; i++) {
 		BrainfuckIRInstruction *jz = &ir->instructions[i];
 		BrainfuckIRInstruction *body = &ir->instructions[i + 1];
@@ -436,7 +509,9 @@ static void brainfuck_ir_optimize_clear_loops(BrainfuckIR *ir) {
 		jz->operand = 0;
 		body->opcode = BRAINFUCK_IR_NOP;
 		jnz->opcode = BRAINFUCK_IR_NOP;
+		changed++;
 	}
+	return changed;
 }
 
 /**
@@ -502,10 +577,20 @@ static void brainfuck_ir_optimize_compact(BrainfuckIR *ir) {
  * @param ir The intermediate representation to optimize.
  */
 void brainfuck_ir_optimize(BrainfuckIR *ir) {
+	int changed;
 	if (ir == NULL)
 		return;
-	brainfuck_ir_optimize_multiply_loops(ir);
-	brainfuck_ir_optimize_clear_loops(ir);
+	/*
+	 * Iterate to a fixed point: collapsing an inner loop can turn its
+	 * enclosing loop's body into a flat sequence (no more nested
+	 * JZ/JNZ), making the outer loop eligible in the next round. This
+	 * is what lets nested "multiply loops" collapse bottom-up without
+	 * either pass needing to know about loop nesting structure.
+	 */
+	do {
+		changed = brainfuck_ir_optimize_multiply_loops(ir);
+		changed += brainfuck_ir_optimize_clear_loops(ir);
+	} while (changed > 0);
 	brainfuck_ir_optimize_fold_set_add(ir);
 	brainfuck_ir_optimize_compact(ir);
 }
@@ -642,6 +727,24 @@ void brainfuck_ir_execute(BrainfuckIR *ir, BrainfuckExecutionContext *context) {
 			}
 			context->tape[context->tape_index + instruction->operand] +=
 				(unsigned char) (context->tape[context->tape_index] * instruction->operand2);
+			break;
+		case BRAINFUCK_IR_CSET:
+			if (context->tape[context->tape_index] != 0) {
+				if (instruction->operand >= 0) {
+					if (instruction->operand >= INT_MAX - (long) context->tape_size ||
+							(long) context->tape_index + instruction->operand >= (long) context->tape_size) {
+						fprintf(stderr, "error: tape memory out of bounds (overrun)\nexceeded the tape size of %zd cells\n", context->tape_size);
+						exit(EXIT_FAILURE);
+					}
+				} else {
+					if (-instruction->operand >= INT_MAX - (long) context->tape_size ||
+							(long) context->tape_index + instruction->operand < 0) {
+						fprintf(stderr, "error: tape memory out of bounds (underrun)\nundershot the tape size of %zd cells\n", context->tape_size);
+						exit(EXIT_FAILURE);
+					}
+				}
+				context->tape[context->tape_index + instruction->operand] = instruction->operand2;
+			}
 			break;
 		case BRAINFUCK_IR_NOP:
 			break;

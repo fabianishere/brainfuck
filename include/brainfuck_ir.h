@@ -51,6 +51,18 @@ typedef enum BrainfuckIROpcode {
 	 */
 	BRAINFUCK_IR_MULADD,
 	/**
+	 * If the current cell is non-zero, sets the cell at a fixed offset
+	 * 	(operand) from the current pointer to an absolute value
+	 * 	(operand2). Emitted when recursively collapsing a multiply loop
+	 * 	whose body itself contains an already-collapsed nested loop (a
+	 * 	BRAINFUCK_IR_SET): since that inner write happens identically on
+	 * 	every iteration of the outer loop, its net effect after N
+	 * 	iterations is just "did it run at least once", which is exactly
+	 * 	what the current cell (the outer loop's own counter, read before
+	 * 	it is zeroed) tells us.
+	 */
+	BRAINFUCK_IR_CSET,
+	/**
 	 * Sentinel marking the number of opcodes. Not a real instruction;
 	 * 	used to size per-opcode arrays (e.g. in the trace/profile code).
 	 */
@@ -75,9 +87,9 @@ typedef struct BrainfuckIRInstruction {
 	 */
 	long operand;
 	/**
-	 * Second operand, only used by BRAINFUCK_IR_MULADD: the constant
-	 * 	factor to multiply the current cell by before adding it to the
-	 * 	cell at operand.
+	 * Second operand. For BRAINFUCK_IR_MULADD, the constant factor to
+	 * 	multiply the current cell by before adding it to the cell at
+	 * 	operand. For BRAINFUCK_IR_CSET, the absolute value to write.
 	 */
 	long operand2;
 } BrainfuckIRInstruction;
