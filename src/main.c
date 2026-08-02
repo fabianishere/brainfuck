@@ -32,6 +32,7 @@
 #endif
 
 #include <brainfuck.h>
+#include <brainfuck_ir.h>
 
 /**
  * Print the usage message of this program.
@@ -75,13 +76,16 @@ void initialize_readline() {
 int run_file(FILE *file) {
 	BrainfuckState *state = brainfuck_state();
 	BrainfuckExecutionContext *context = brainfuck_context(BRAINFUCK_TAPE_SIZE);
+	BrainfuckIR *ir;
 	if (file == NULL) {
 		brainfuck_destroy_context(context);
 		brainfuck_destroy_state(state);
 		return EXIT_FAILURE;
 	}
 	brainfuck_add(state, brainfuck_parse_stream(file));
-	brainfuck_execute(state->root, context);
+	ir = brainfuck_ir_compile(state->root);
+	brainfuck_ir_execute(ir, context);
+	brainfuck_ir_destroy(ir);
 	brainfuck_destroy_context(context);
 	brainfuck_destroy_state(state);
 	fclose(file);
@@ -98,8 +102,11 @@ int run_string(char *code) {
 	BrainfuckState *state = brainfuck_state();
 	BrainfuckExecutionContext *context = brainfuck_context(BRAINFUCK_TAPE_SIZE);
 	BrainfuckInstruction *instruction = brainfuck_parse_string(code);
+	BrainfuckIR *ir;
 	brainfuck_add(state, instruction);
-	brainfuck_execute(state->root, context);
+	ir = brainfuck_ir_compile(state->root);
+	brainfuck_ir_execute(ir, context);
+	brainfuck_ir_destroy(ir);
 	brainfuck_destroy_context(context);
 	brainfuck_destroy_state(state);
 	return EXIT_SUCCESS;
@@ -117,6 +124,7 @@ void run_interactive_console() {
 	BrainfuckState *state = brainfuck_state();
 	BrainfuckExecutionContext *context = brainfuck_context(BRAINFUCK_TAPE_SIZE);
 	BrainfuckInstruction *instruction;
+	BrainfuckIR *ir;
 #ifdef BRAINFUCK_EDITLINE_LIB
 	char *line;
 
@@ -143,7 +151,9 @@ void run_interactive_console() {
 		instruction = brainfuck_parse_string(line);
 		free(line);
 		brainfuck_add(state, instruction);
-		brainfuck_execute(instruction, context);
+		ir = brainfuck_ir_compile(instruction);
+		brainfuck_ir_execute(ir, context);
+		brainfuck_ir_destroy(ir);
 	}
 #else
 	printf(">> ");
@@ -153,7 +163,9 @@ void run_interactive_console() {
 		if (feof(stdin)) { break; }
 		fflush(stdin);
 		brainfuck_add(state, instruction);
-		brainfuck_execute(instruction, context);
+		ir = brainfuck_ir_compile(instruction);
+		brainfuck_ir_execute(ir, context);
+		brainfuck_ir_destroy(ir);
 		printf(">> ");
 	}
 #endif

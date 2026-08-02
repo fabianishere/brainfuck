@@ -15,14 +15,14 @@ option(ENABLE_EXTENSION_TRACE "Enable execution tracing for brainfuck")
 option(INSTALL_EXAMPLES "Install the examples")
 
 ## Target ##
-set(BRAINFUCK_H include/brainfuck.h)
+set(BRAINFUCK_H include/brainfuck.h include/brainfuck_ir.h)
 set(BRAINFUCK_C_FLAGS
         $<$<OR:$<C_COMPILER_ID:Clang>,$<C_COMPILER_ID:AppleClang>,$<C_COMPILER_ID:GNU>>:
             -Wall -Wextra>
         $<$<C_COMPILER_ID:MSVC>:/Wall /Zi>)
 
 
-add_library(brainfuck ${BRAINFUCK_H} src/brainfuck.c)
+add_library(brainfuck ${BRAINFUCK_H} src/brainfuck.c src/ir.c)
 target_include_directories(brainfuck PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include/>
     $<INSTALL_INTERFACE:include/>
